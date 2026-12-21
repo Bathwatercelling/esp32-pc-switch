@@ -11,6 +11,7 @@
 #include "ca.h"
 
 static const int ARP_WAIT_MS = 700;
+static const int ARP_TRIES = 3;
 static const int POLL_SECONDS = 25;
 static const int BOOT_WAIT_SECONDS = 90;
 static const int OFF_WAIT_SECONDS = 60;
@@ -38,7 +39,7 @@ void wake() {
   }
 }
 
-bool pcOn() {
+bool arpAnswers() {
   ip4_addr_t ip;
   ip.addr = (uint32_t)PC_IP;
   struct eth_addr *mac;
@@ -63,6 +64,15 @@ void connectWifi() {
   WiFi.setSleep(false);
 }
 
+bool pcOn() {
+  for (int misses = 0; misses < ARP_TRIES;) {
+    connectWifi();
+    if (arpAnswers()) return true;
+    if (WiFi.status() == WL_CONNECTED) misses++;
+  }
+  return false;
+}
+
 String api(const char *method, const String &body) {
   connectWifi();
   HTTPClient http;
@@ -75,13 +85,13 @@ String api(const char *method, const String &body) {
   return out;
 }
 
-void say(const char *text, const char *button = nullptr) {
+void say(const char *text, const char *button = nullptr, const char *data = nullptr) {
   JsonDocument d;
   d["chat_id"] = (long long)CHAT_ID;
   d["text"] = text;
   if (button) {
     d["reply_markup"]["inline_keyboard"][0][0]["text"] = button;
-    d["reply_markup"]["inline_keyboard"][0][0]["callback_data"] = "yes";
+    d["reply_markup"]["inline_keyboard"][0][0]["callback_data"] = data;
   }
   String body;
   serializeJson(d, body);
@@ -93,7 +103,7 @@ void run(const String &text) {
     wake();
     if (pcOn()) return say("The PC is already on.");
     say("Wake packet sent, waiting for the PC...");
-    for (int i = 0; i < BOOT_WAIT_SECONDS; i++) {
+    for (unsigned long start = millis(); millis() - start < BOOT_WAIT_SECONDS * 1000UL;) {
       if (pcOn()) return say("The PC is on.");
       delay(1000);
     }
@@ -102,38 +112,39 @@ void run(const String &text) {
     if (!pcOn()) return say("The PC is already off.");
     offRequested = true;
     say("Shutting down...");
-    for (int i = 0; i < OFF_WAIT_SECONDS; i++) {
-      if (!pcOn()) return say("The PC is off.");
+    bool on = true;
+    for (unsigned long start = millis(); on && millis() - start < OFF_WAIT_SECONDS * 1000UL;) {
       delay(1000);
+      on = pcOn();
     }
     offRequested = false;
-    say("The PC did not respond.");
+    say(on ? "The PC did not respond." : "The PC is off.");
   }
 }
 
 void handle(const String &raw) {
   String text = raw.startsWith("/start ") ? "/" + raw.substring(7) : raw;
   if (text == "/on" || text == "/off") {
+    if (text == "/on") say("Turn the PC on? Wait 3 s, then confirm.", "Yes, turn on", "/on");
+    else say("Shut the PC down? Unsaved work will be lost. Wait 3 s, then confirm.", "Yes, shut down", "/off");
     pending = text;
     pendingAt = millis();
-    if (text == "/on") return say("Turn the PC on? Wait 3 s, then confirm.", "Yes, turn on");
-    return say("Shut the PC down? Wait 3 s, then confirm.", "Yes, shut down");
+    return;
   }
   if (text == "/status") return say(pcOn() ? "The PC is on." : "The PC is off.");
   say("/on - turn the PC on\n/off - shut the PC down\n/status - check the PC");
 }
 
-void confirm(const char *id) {
+void confirm(const char *id, const String &cmd) {
   unsigned long age = millis() - pendingAt;
-  bool ok = pending.length() && age >= CONFIRM_MIN_MS && age <= CONFIRM_MAX_MS;
+  bool ok = pending.length() && cmd == pending && age >= CONFIRM_MIN_MS && age <= CONFIRM_MAX_MS;
   JsonDocument d;
   d["callback_query_id"] = id;
-  d["text"] = ok ? "Confirmed" : !pending.length() || age > CONFIRM_MAX_MS ? "Expired, send the command again" : "Too fast, wait 3 s";
+  d["text"] = ok ? "Confirmed" : cmd != pending || age > CONFIRM_MAX_MS ? "Expired, send the command again" : "Too fast, wait 3 s";
   String body;
   serializeJson(d, body);
   api("answerCallbackQuery", body);
   if (!ok) return;
-  String cmd = pending;
   pending = "";
   run(cmd);
 }
@@ -145,7 +156,7 @@ bool poll(int timeout, bool run) {
   for (JsonObject u : d["result"].as<JsonArray>()) {
     offset = u["update_id"].as<long long>() + 1;
     if (!run) continue;
-    if (u["callback_query"]["from"]["id"].as<long long>() == (long long)CHAT_ID) confirm(u["callback_query"]["id"] | "");
+    if (u["callback_query"]["from"]["id"].as<long long>() == (long long)CHAT_ID) confirm(u["callback_query"]["id"] | "", u["callback_query"]["data"] | "");
     else if (u["message"]["chat"]["id"].as<long long>() == (long long)CHAT_ID) handle(u["message"]["text"] | "");
   }
   return true;
@@ -188,7 +199,6 @@ void setup() {
     if (n.length() < 16 || n.length() > 64) return server.send(400, "text/plain", "");
     String flag = offRequested ? "1" : "0";
     server.send(200, "text/plain", flag + sign(n + flag));
-    offRequested = false;
   });
   server.begin();
   xTaskCreate(background, "background", 4096, nullptr, 1, nullptr);

@@ -1,5 +1,10 @@
 param([Parameter(Mandatory)][string]$Board)
-$key = [Text.Encoding]::ASCII.GetBytes((Get-Content "$env:LOCALAPPDATA\pc-switch\agent.key" -Raw).Trim())
+$secret = "$(Get-Content "$env:LOCALAPPDATA\pc-switch\agent.key" -Raw -ErrorAction SilentlyContinue)".Trim()
+if (-not $secret) {
+    Add-Content "$env:LOCALAPPDATA\pc-switch\agent.log" "$(Get-Date -Format s) agent.key is missing or empty"
+    exit 1
+}
+$key = [Text.Encoding]::ASCII.GetBytes($secret)
 $hmac = [Security.Cryptography.HMACSHA256]::new($key)
 $log = "$env:LOCALAPPDATA\pc-switch\agent.log"
 $lastError = ''

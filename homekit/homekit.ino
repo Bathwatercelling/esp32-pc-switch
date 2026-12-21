@@ -7,6 +7,7 @@
 #include "secrets.h"
 
 static const int ARP_WAIT_MS = 700;
+static const int MAX_MISSES = 3;
 static const unsigned long CHECK_MS = 5000;
 static const unsigned long SETTLE_MS = 120000;
 static const unsigned long OFF_WAIT_MS = 60000;
@@ -60,9 +61,11 @@ String sign(const String &msg) {
 struct PcSwitch : Service::Switch {
   SpanCharacteristic *power = new Characteristic::On();
   unsigned long lastCheck = 0;
+  int misses = MAX_MISSES;
 
   boolean update() override {
     if (power->getNewVal()) {
+      offRequested = false;
       wake();
     } else {
       offRequested = true;
@@ -73,10 +76,14 @@ struct PcSwitch : Service::Switch {
 
   void loop() override {
     if (offRequested && millis() - offAt > OFF_WAIT_MS) offRequested = false;
-    if (millis() - lastCheck < CHECK_MS || power->timeVal() < SETTLE_MS) return;
+    if (millis() - lastCheck < CHECK_MS || WiFi.status() != WL_CONNECTED) return;
     lastCheck = millis();
-    bool on = pcOn();
-    if (on != power->getVal()) power->setVal(on);
+    bool answers = pcOn();
+    if (WiFi.status() != WL_CONNECTED) return;
+    misses = answers ? 0 : min(misses + 1, MAX_MISSES);
+    bool on = misses < MAX_MISSES;
+    if (!on) offRequested = false;
+    if (power->timeVal() >= SETTLE_MS && on != power->getVal()) power->setVal(on);
   }
 };
 
@@ -105,7 +112,6 @@ void online(int count) {
     if (n.length() < 16 || n.length() > 64) return server.send(400, "text/plain", "");
     String flag = offRequested ? "1" : "0";
     server.send(200, "text/plain", flag + sign(n + flag));
-    offRequested = false;
   });
   server.begin();
   xTaskCreate(background, "background", 4096, nullptr, 1, nullptr);
