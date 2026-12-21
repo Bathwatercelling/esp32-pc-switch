@@ -97,5 +97,5 @@ Optional shortcut: links like `https://t.me/<your_bot>?start=on` (or `off`, `sta
 - `/off` force-closes programs: unsaved work is lost.
 - The agent works only while you are logged in to Windows, and can't shut down a frozen PC. For that, wire two optocouplers (e.g. PC817 with 330 Ω resistors) across the motherboard's POWER and RESET header pins and press them from the board.
 - Anyone who takes over your Telegram account (Telegram version) or your Apple Home (Home version) can turn the PC on and off. Turn on two-step verification in Telegram.
-- `secrets.h` holds your Wi-Fi password and the bot token. It is in `.gitignore`: don't commit it.
+- The repo has only `secrets.example.h` templates. Your own `secrets.h` (Wi-Fi password, and the bot token in the Telegram version) is listed in `.gitignore`, so git leaves it out if you push your copy anywhere.
 - If the agent stops working, look at `%LOCALAPPDATA%\pc-switch\agent.log`.
